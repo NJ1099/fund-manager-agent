@@ -98,6 +98,10 @@ def infer_currency(ticker):
         return "GBP"
     if t.endswith((".HK",)):
         return "HKD"
+    if t.endswith((".SS", ".SZ")):
+        return "CNY"
+    if t.endswith(".TO"):
+        return "CAD"
     return "USD"
 
 

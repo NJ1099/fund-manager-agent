@@ -27,12 +27,14 @@ const EXCHANGE_LABEL = {
 
 const hasHangul = (s) => /[가-힣]/.test(s);
 
-function inferCurrency(symbol) {
+export function inferCurrency(symbol) {
   const s = String(symbol || '').toUpperCase();
   if (s.endsWith('.KS') || s.endsWith('.KQ')) return 'KRW';
   if (s.endsWith('.T')) return 'JPY';
   if (s.endsWith('.HK')) return 'HKD';
   if (s.endsWith('.L')) return 'GBP';
+  if (s.endsWith('.SS') || s.endsWith('.SZ')) return 'CNY';
+  if (s.endsWith('.TO')) return 'CAD';
   return 'USD';
 }
 

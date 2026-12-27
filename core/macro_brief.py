@@ -37,16 +37,10 @@ import logging
 log = logging.getLogger("brief")
 
 # 대응 문구를 만드는 문턱값. 판정 근거를 숨기지 않기 위해 상단에 모아 둔다.
-STRONG_MOVE_1M = 5.0        # 한 달 이 정도 움직이면 '크게 움직였다'
 BIG_MOVE_3M = 10.0
 RATE_MOVE_3M_BP = 25.0      # 3개월 금리 변화 25bp 이상이면 유의미
 VIX_CALM = 15.0
-VIX_ELEVATED = 20.0
 VIX_STRESS = 28.0
-
-
-def _get(snaps, sym):
-    return snaps.get(sym)
 
 
 def _fmt(v, unit="%", sign=True):
@@ -66,6 +60,16 @@ def _tags(a):
     return [t["tag"] for t in (a.get("state") or [])]
 
 
+def _fact_rows(assets, extra=lambda a: ""):
+    """자산마다 사실 한 줄. 시세를 못 받은 자산은 빠진다."""
+    return [{
+        "label": a["name"], "value": f"{a['last']:,}",
+        "detail": (f"1주 {_fmt(a['changes']['1w'])} · 3개월 {_fmt(a['changes']['3m'])} · "
+                   f"YTD {_fmt(a['ytd'])}{extra(a)}"),
+        "trend": a["trend"]["label"], "tags": _tags(a),
+    } for a in assets if a]
+
+
 def _bias(score):
     """점수를 방향 표현으로. 점수는 각 주제 함수가 자기 기준으로 만든다."""
     if score >= 2:
@@ -81,27 +85,16 @@ def _bias(score):
 
 # ===================================================================== 주식
 def _stocks(snaps, cross):
-    spy, qqq, iwm, ks, eem = (_get(snaps, s) for s in ("SPY", "QQQ", "IWM", "^KS11", "EEM"))
-    vix = _get(snaps, "^VIX")
-    facts, comments, actions, conds = [], [], [], []
+    spy, qqq, iwm, ks, eem = (snaps.get(s) for s in ("SPY", "QQQ", "IWM", "^KS11", "EEM"))
+    vix = snaps.get("^VIX")
+    facts = _fact_rows((spy, qqq, iwm, ks, eem),
+                       lambda a: f" · 고점대비 {_fmt(a['range52w'].get('drawdown_pct'))}")
+    comments, actions, conds = [], [], []
     score = 0
-
-    for a in (spy, qqq, iwm, ks, eem):
-        if not a:
-            continue
-        dd = a["range52w"].get("drawdown_pct")
-        facts.append({
-            "label": a["name"],
-            "value": f"{a['last']:,}",
-            "detail": (f"1주 {_fmt(a['changes']['1w'])} · 3개월 {_fmt(a['changes']['3m'])} · "
-                       f"YTD {_fmt(a['ytd'])} · 고점대비 {_fmt(dd)}"),
-            "trend": a["trend"]["label"],
-            "tags": _tags(a),
-        })
 
     if spy:
         m3 = spy["changes"]["3m"]
-        score += 1 if spy["trend"]["label"] == "상승 추세" else -1
+        score += {"상승 추세": 1, "하락 추세": -1}.get(spy["trend"]["label"], 0)
         if m3 is not None and m3 < -BIG_MOVE_3M:
             score -= 1
         comments.append(
@@ -112,8 +105,10 @@ def _stocks(snaps, cross):
     if ks:
         dd = ks["range52w"].get("drawdown_pct")
         if dd is not None and dd <= -15:
+            month = ks["range52w"].get("high_date", "")[5:7]
+            peak = f"{int(month)}월 고점" if month else "52주 고점"
             comments.append(
-                f"코스피는 연초 대비 {_fmt(ks['ytd'])}이지만 6월 고점 대비 {_fmt(dd)}로 "
+                f"코스피는 연초 대비 {_fmt(ks['ytd'])}이지만 {peak} 대비 {_fmt(dd)}로 "
                 f"조정 중이다. '올해 많이 올랐다'와 '지금 빠지고 있다'는 동시에 참이다.")
             conds.append("코스피가 200일선(약 " + f"{_n(ks['ma200'], '{:,.0f}')}" +
                          ")을 지키는지 — 여기가 무너지면 조정이 추세 전환으로 바뀐다")
@@ -148,9 +143,11 @@ def _stocks(snaps, cross):
     if overbought:
         conds.append(f"과열 신호가 켜진 지수: {', '.join(overbought)}")
 
+    at_top = [a["name"] for a in (spy, qqq, iwm, ks, eem) if a and "52주 상단" in _tags(a)]
     actions.append({
         "what": "지수 노출은 유지하되 신규 자금은 나눠서 넣기",
-        "why": "여러 지수가 52주 상단에 있다. 상단에서의 일시 매수는 진입 시점 위험이 크고, "
+        "why": ("여러 지수가 52주 상단에 있다. 상단에서의 일시 매수는 진입 시점 위험이 크고, "
+                if len(at_top) > 1 else "일시 매수는 진입 시점 위험이 크고, ") +
                "분할 매수는 그 위험만 줄이면서 추세 참여는 유지한다.",
         "risk": "상승이 이어지면 분할 매수는 일시 매수보다 평균 단가가 높아진다. "
                 "그 대가로 사는 것이 시점 위험이다.",
@@ -169,7 +166,7 @@ def _stocks(snaps, cross):
 
 # ================================================================ 금리·채권
 def _rates(snaps, cross):
-    t10, t5, t3m, tlt = (_get(snaps, s) for s in ("^TNX", "^FVX", "^IRX", "TLT"))
+    t10, t5, t3m, tlt = (snaps.get(s) for s in ("^TNX", "^FVX", "^IRX", "TLT"))
     facts, comments, actions, conds = [], [], [], []
     score = 0
 
@@ -240,19 +237,9 @@ def _rates(snaps, cross):
 
 # ================================================================ 달러·환율
 def _fx(snaps, cross):
-    dxy, krw, eur, jpy = (_get(snaps, s) for s in ("DX-Y.NYB", "KRW=X", "EURUSD=X", "JPY=X"))
-    facts, comments, actions, conds = [], [], [], []
+    dxy, krw, eur, jpy = (snaps.get(s) for s in ("DX-Y.NYB", "KRW=X", "EURUSD=X", "JPY=X"))
+    facts, comments, actions, conds = _fact_rows((dxy, krw, eur, jpy)), [], [], []
     score = 0
-
-    for a in (dxy, krw, eur, jpy):
-        if not a:
-            continue
-        facts.append({
-            "label": a["name"], "value": f"{a['last']:,}",
-            "detail": (f"1주 {_fmt(a['changes']['1w'])} · 3개월 {_fmt(a['changes']['3m'])} · "
-                       f"YTD {_fmt(a['ytd'])}"),
-            "trend": a["trend"]["label"], "tags": _tags(a),
-        })
 
     if krw:
         m3 = krw["changes"]["3m"]
@@ -299,26 +286,16 @@ def _fx(snaps, cross):
 
 # =================================================================== 에너지
 def _energy(snaps, cross):
-    wti, brent, ng, xle = (_get(snaps, s) for s in ("CL=F", "BZ=F", "NG=F", "XLE"))
-    facts, comments, actions, conds = [], [], [], []
+    wti, brent, ng, xle = (snaps.get(s) for s in ("CL=F", "BZ=F", "NG=F", "XLE"))
+    facts, comments, actions, conds = _fact_rows((wti, brent, ng, xle)), [], [], []
     score = 0
-
-    for a in (wti, brent, ng, xle):
-        if not a:
-            continue
-        facts.append({
-            "label": a["name"], "value": f"{a['last']:,}",
-            "detail": (f"1주 {_fmt(a['changes']['1w'])} · 3개월 {_fmt(a['changes']['3m'])} · "
-                       f"YTD {_fmt(a['ytd'])}"),
-            "trend": a["trend"]["label"], "tags": _tags(a),
-        })
 
     if wti:
         w1, w3, ytd = wti["changes"]["1w"], wti["changes"]["3m"], wti["ytd"]
         comments.append(
             f"WTI는 배럴당 ${wti['last']:,.2f}. 연초 대비 {_fmt(ytd)}로 크게 올라 있지만 "
             f"최근 1주 {_fmt(w1)}, 3개월 {_fmt(w3)}로 단기는 눌리는 중이다."
-            if ytd and ytd > 20 else
+            if ytd and ytd > 20 and w3 is not None and w3 < 0 else
             f"WTI는 배럴당 ${wti['last']:,.2f}. 3개월 {_fmt(w3)} · 연초 대비 {_fmt(ytd)}.")
         if ytd and ytd > 30:
             score += 1
@@ -358,19 +335,9 @@ def _energy(snaps, cross):
 
 # ==================================================================== 금속
 def _metals(snaps, cross):
-    gold, silver, copper, plat = (_get(snaps, s) for s in ("GC=F", "SI=F", "HG=F", "PL=F"))
-    facts, comments, actions, conds = [], [], [], []
+    gold, silver, copper, plat = (snaps.get(s) for s in ("GC=F", "SI=F", "HG=F", "PL=F"))
+    facts, comments, actions, conds = _fact_rows((gold, silver, copper, plat)), [], [], []
     score = 0
-
-    for a in (gold, silver, copper, plat):
-        if not a:
-            continue
-        facts.append({
-            "label": a["name"], "value": f"{a['last']:,}",
-            "detail": (f"1주 {_fmt(a['changes']['1w'])} · 3개월 {_fmt(a['changes']['3m'])} · "
-                       f"YTD {_fmt(a['ytd'])}"),
-            "trend": a["trend"]["label"], "tags": _tags(a),
-        })
 
     if gold:
         comments.append(
@@ -425,25 +392,19 @@ def _metals(snaps, cross):
 
 # =================================================================== 크립토
 def _crypto(snaps, cross):
-    btc, eth, sol = (_get(snaps, s) for s in ("BTC-USD", "ETH-USD", "SOL-USD"))
-    facts, comments, actions, conds = [], [], [], []
+    btc, eth, sol = (snaps.get(s) for s in ("BTC-USD", "ETH-USD", "SOL-USD"))
+    facts = _fact_rows((btc, eth, sol), lambda a: f" · 20일 변동성 {_n(a['vol20_pct'])}%")
+    comments, actions, conds = [], [], []
     score = 0
 
-    for a in (btc, eth, sol):
-        if not a:
-            continue
-        facts.append({
-            "label": a["name"], "value": f"{a['last']:,}",
-            "detail": (f"1주 {_fmt(a['changes']['1w'])} · 3개월 {_fmt(a['changes']['3m'])} · "
-                       f"YTD {_fmt(a['ytd'])} · 20일 변동성 {_n(a['vol20_pct'])}%"),
-            "trend": a["trend"]["label"], "tags": _tags(a),
-        })
-
     if btc:
+        m3, ytd = btc["changes"]["3m"], btc["ytd"]
         comments.append(
-            f"비트코인은 ${btc['last']:,.0f}. 3개월 {_fmt(btc['changes']['3m'])}로 크게 반등했지만 "
-            f"연초 대비로는 {_fmt(btc['ytd'])}다. **어느 기간을 보느냐에 따라 이야기가 정반대**가 되는 "
-            "대표적인 자산이다.")
+            f"비트코인은 ${btc['last']:,.0f}. 3개월 {_fmt(m3)}로 반등했지만 "
+            f"연초 대비로는 {_fmt(ytd)}다. **어느 기간을 보느냐에 따라 이야기가 정반대**가 되는 "
+            "대표적인 자산이다."
+            if (m3 or 0) > 0 > (ytd or 0) else
+            f"비트코인은 ${btc['last']:,.0f}. 3개월 {_fmt(m3)} · 연초 대비 {_fmt(ytd)}.")
         if "과열" in _tags(btc):
             score -= 1
             comments.append(f"RSI {_n(btc['rsi14'])}로 강한 과열 구간이다.")
@@ -478,18 +439,9 @@ def _crypto(snaps, cross):
 
 # ==================================================================== 신용
 def _credit(snaps, cross):
-    hyg, lqd = _get(snaps, "HYG"), _get(snaps, "LQD")
-    facts, comments, actions, conds = [], [], [], []
+    hyg, lqd = snaps.get("HYG"), snaps.get("LQD")
+    facts, comments, actions, conds = _fact_rows((hyg, lqd)), [], [], []
     score = 0
-    for a in (hyg, lqd):
-        if not a:
-            continue
-        facts.append({
-            "label": a["name"], "value": f"{a['last']:,}",
-            "detail": (f"1주 {_fmt(a['changes']['1w'])} · 3개월 {_fmt(a['changes']['3m'])} · "
-                       f"YTD {_fmt(a['ytd'])}"),
-            "trend": a["trend"]["label"], "tags": _tags(a),
-        })
     hl = next((c for c in cross if c["key"] == "hyg_lqd"), None)
     if hl:
         score += 1 if hl["chg_3m_pct"] > 0 else -1

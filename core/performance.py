@@ -12,8 +12,6 @@
 import math
 from datetime import date, datetime
 
-RISK_FREE_ANNUAL = 0.0      # 단순화: 초과수익 기준선 0%
-
 
 def _to_date(s):
     if isinstance(s, (date, datetime)):
@@ -108,8 +106,7 @@ def summarize(records):
     if ppy and sd and sd > 0:
         mean = sum(rets_eff) / len(rets_eff)
         out["volatility_annual_pct"] = round(sd * math.sqrt(ppy) * 100, 2)
-        excess = mean - RISK_FREE_ANNUAL / ppy
-        out["sharpe"] = round(excess / sd * math.sqrt(ppy), 2)
+        out["sharpe"] = round(mean / sd * math.sqrt(ppy), 2)    # 무위험 금리는 0 으로 둔다
         out["annualized"] = True
 
     # 벤치마크 — SPY 매수 후 보유
@@ -137,14 +134,15 @@ def summarize(records):
 def equity_curve(records, points=120):
     """대시보드 차트용 (기준일, 전략지수, 벤치마크지수) 시계열.
 
-    둘 다 시작값 100 으로 정규화해서 같은 축에 겹쳐 그릴 수 있게 한다.
+    둘 다 **첫 기록** 시점을 100 으로 정규화해서 같은 축에 겹쳐 그릴 수 있게 한다.
     """
     rows = [r for r in records if r.get("equity") is not None]
     if not rows:
         return []
-    rows = rows[-points:]
+    # 기준점은 자르기 전에 잡는다. 전략만 최초 원금 기준이면 두 선의 출발점이 갈린다.
     base_eq = float(rows[0].get("start_equity") or rows[0]["equity"])
     spy0 = next((float(r["benchmark_close"]) for r in rows if r.get("benchmark_close")), None)
+    rows = rows[-points:]
 
     out = []
     for r in rows:

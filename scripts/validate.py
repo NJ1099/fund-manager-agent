@@ -20,6 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import config, validation      # noqa: E402
 
 
+def _signed(v):
+    return "—" if v is None else f"{v:+.4f}"
+
+
 def _pct(v):
     return "—" if v is None else f"{v * 100:.1f}%"
 
@@ -58,7 +62,8 @@ def render(g):
         L.append("[1] 방향 적중률 — 오를지 내릴지나 맞히는가")
         L.append(f"    적중 {d['hits']}/{d['n']} = {_pct(d['rate'])} "
                  f"(95% 구간 {_pct(d['ci95'][0])}~{_pct(d['ci95'][1])})")
-        L.append(f"    기준선: 늘 '상승'으로 찍기 = {_pct(d['naive_always_up'])}")
+        up = d["naive_always_up"]
+        L.append(f"    기준선: {validation.naive_label(up)}으로 찍기 = {_pct(max(up, 1 - up))}")
         L.append(f"    → {'기준선을 넘었다' if d['beats_naive'] else '기준선을 넘지 못했다'}")
         L.append("")
 
@@ -105,7 +110,7 @@ def render(g):
         L.append(f"    표본 {b['n']}건 — 부족")
     else:
         L.append(f"    Brier {b['score']:.4f} vs 기준선 {b['baseline']:.4f} "
-                 f"· 스킬 {b['skill']:+.4f}")
+                 f"· 스킬 {_signed(b['skill'])}")
         L.append(f"    → {'기준선보다 낫다' if b['better_than_baseline'] else '기준선보다 낫지 않다'}")
     L.append("")
 
@@ -119,9 +124,9 @@ def render(g):
     cp = g.get("confidence_proxy") or {}
     if not cp.get("insufficient"):
         L.append("[7] 확신도는 무엇을 재고 있나")
-        L.append(f"    확신도 vs 실현변동성  : {cp['vs_realized_vol']:+.4f}")
-        L.append(f"    확신도 vs 실제 변동폭 : {cp['vs_actual_abs_move']:+.4f}")
-        L.append(f"    확신도 vs 예측 크기   : {cp['vs_pred_abs_size']:+.4f}")
+        L.append(f"    확신도 vs 실현변동성  : {_signed(cp['vs_realized_vol'])}")
+        L.append(f"    확신도 vs 실제 변동폭 : {_signed(cp['vs_actual_abs_move'])}")
+        L.append(f"    확신도 vs 예측 크기   : {_signed(cp['vs_pred_abs_size'])}")
         L.append(f"    → {cp['note']}")
         L.append("")
 

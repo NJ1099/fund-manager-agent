@@ -123,3 +123,12 @@ def test_자산곡선은_최근_구간만_잘라낸다():
     recs = [rec(i, (i % 28) + 1, 1000.0 + i, 0.1) for i in range(1, 200)]
     curve = performance.equity_curve(recs, points=50)
     assert len(curve) == 50
+
+
+def test_이력이_길어_잘려도_두_선의_출발점은_같다():
+    """벤치마크만 잘린 첫 날을 100 으로 잡으면 그 전의 상승이 통째로 사라져,
+    똑같이 움직인 전략이 시장을 이긴 것처럼 그려진다."""
+    rows = [rec(i, 1, 1000.0 * (1 + i / 100), 1.0, spy=500.0 * (1 + i / 100)) for i in range(10)]
+    curve = performance.equity_curve(rows, points=3)
+    assert len(curve) == 3
+    assert [c["benchmark"] for c in curve] == pytest.approx([c["strategy"] for c in curve])

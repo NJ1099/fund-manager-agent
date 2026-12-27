@@ -332,3 +332,21 @@ def test_저장_파일에_주문_필드가_없다(book):
     book.save()
     data = json.loads(book.path.read_text(encoding="utf-8"))
     assert set(data) == {"updated_at", "base_currency", "holdings"}
+
+
+def test_런던_펜스_시세를_파운드로_바꾸고_모르면_뺀다(monkeypatch):
+    import pandas as pd
+    import yfinance as yf
+    from core import symbol_search
+
+    def is_pence(tk):
+        if tk == "UNKNOWN.L":
+            raise RuntimeError("통화 미상")
+        return tk == "VOD.L"
+
+    tickers = ["VOD.L", "UNKNOWN.L", "AAPL"]
+    frame = pd.DataFrame([[75.0, 75.0, 75.0]],
+                         columns=pd.MultiIndex.from_product([["Close"], tickers]))
+    monkeypatch.setattr(yf, "download", lambda *a, **k: frame)
+    monkeypatch.setattr(symbol_search, "is_pence", is_pence)
+    assert symbol_search.quote(tickers) == {"VOD.L": 0.75, "AAPL": 75.0}

@@ -69,12 +69,20 @@ def parse_args():
     return ap.parse_args()
 
 
+def _open_scorer(args):
+    """(캐시, 스코어러). 대조군은 추론을 하지 않으므로 캐시를 쓰지 않는다. 캐시에 넣어서도
+    안 된다 — 가짜 견해가 진짜 추론 결과와 섞이면 성적표(`scripts/validate.py`)가 오염된다."""
+    base = baselines.get(args.scorer, salt=args.seed)
+    cache = infer_cache.InferenceCache(enabled=base is None and not args.no_cache)
+    return cache, base or cache.wrap()
+
+
 def run_sweep(args, bars):
     """한 파라미터를 여러 값으로 돌려 비교표를 낸다.
 
-    캐시는 값마다 새로 열지 않고 하나를 공유한다 — 추론은 파라미터와 무관하게
-    (종목, 날짜)로만 결정되므로 첫 값에서 채운 캐시를 나머지가 그대로 쓴다.
-    이게 스윕이 싸지는 이유다.
+    캐시는 값을 적용한 **뒤에** 연다. 캐시 지문은 여는 순간의 추론 설정으로 굳으므로,
+    한 번만 열면 TEMPERATURE 같은 추론 파라미터를 바꿔도 첫 값의 견해가 나온다.
+    추론과 무관한 파라미터는 지문이 같아 그대로 적중한다 — 스윕이 싼 이유다.
     """
     try:
         key, values = sweep.parse_sweep(args.sweep)
@@ -82,30 +90,27 @@ def run_sweep(args, bars):
         print(f"스윕 오류: {e}")
         return 1
 
-    cache = infer_cache.InferenceCache(enabled=not args.no_cache)
-    scorer = cache.wrap()
     rows, results = [], {}
 
-    try:
-        for value in values:
-            previous = sweep.apply({key: value})
-            try:
-                t0 = time.time()
-                res = backtest.run(bars, start=args.start, end=args.end, step=args.step,
-                                    scorer=scorer, initial_equity=args.equity)
-                rows.append((value, res["performance"]))
-                results[str(value)] = {"settings": res["settings"],
-                                        "performance": res["performance"],
-                                        "errors": res["errors"]}
-                print(f"  {key}={value}: {res['settings']['completed_cycles']}사이클 "
-                      f"{time.time() - t0:.1f}초 (캐시 {cache.hits}H/{cache.misses}M)",
-                      flush=True)
-            except Exception as e:
-                print(f"  {key}={value}: 실패 — {e}")
-            finally:
-                sweep.restore(previous)
-    finally:
-        cache.close()
+    for value in values:
+        previous = sweep.apply({key: value})
+        cache, scorer = _open_scorer(args)
+        try:
+            t0 = time.time()
+            res = backtest.run(bars, start=args.start, end=args.end, step=args.step,
+                                scorer=scorer, initial_equity=args.equity)
+            rows.append((value, res["performance"]))
+            results[str(value)] = {"settings": res["settings"],
+                                    "performance": res["performance"],
+                                    "errors": res["errors"]}
+            print(f"  {key}={value}: {res['settings']['completed_cycles']}사이클 "
+                  f"{time.time() - t0:.1f}초 (캐시 {cache.hits}H/{cache.misses}M)",
+                  flush=True)
+        except Exception as e:
+            print(f"  {key}={value}: 실패 — {e}")
+        finally:
+            cache.close()
+            sweep.restore(previous)
 
     if not rows:
         print("성공한 조합이 없습니다.")
@@ -170,21 +175,15 @@ def main():
             print("  ", str(d)[:10])
         return 0
 
-    if args.sweep:
-        return run_sweep(args, bars)
-
-    # 대조군은 추론을 하지 않으므로 캐시를 쓰지 않는다. 캐시에 넣어서도 안 된다 —
-    # 가짜 견해가 진짜 추론 결과와 섞이면 성적표(`scripts/validate.py`)가 오염된다.
-    base = baselines.get(args.scorer, salt=args.seed)
-    if base is not None:
-        cache = infer_cache.InferenceCache(enabled=False)
-        scorer = base
+    if args.scorer != "kronos":
         print(f"대조군      : {args.scorer}"
               + (f" seed={args.seed}" if args.scorer == "random" else "")
               + " (Kronos 추론 없음)")
-    else:
-        cache = infer_cache.InferenceCache(enabled=not args.no_cache)
-        scorer = cache.wrap()
+
+    if args.sweep:
+        return run_sweep(args, bars)
+
+    cache, scorer = _open_scorer(args)
 
     t0 = time.time()
 

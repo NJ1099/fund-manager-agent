@@ -414,6 +414,11 @@ def _coverage_verdict(cov):
     return "구간이 너무 넓다 — 정보량이 적다"
 
 
+def naive_label(up):
+    """판정에 쓰는 기준선(더 잦은 쪽으로만 찍기)의 이름."""
+    return "늘 상승" if up >= 0.5 else "늘 하락"
+
+
 def _verdict(g):
     """성적표 한 줄 결론. 애매하면 애매하다고 말한다."""
     if not g.get("sufficient"):
@@ -423,7 +428,8 @@ def _verdict(g):
     d = g.get("direction") or {}
     if not d.get("insufficient"):
         parts.append(
-            f"방향 적중 {d['rate']:.1%} (늘 상승으로 찍었을 때 {d['naive_always_up']:.1%})"
+            f"방향 적중 {d['rate']:.1%} ({naive_label(d['naive_always_up'])}으로 찍었을 때 "
+            f"{max(d['naive_always_up'], 1 - d['naive_always_up']):.1%})"
             + ("— 기준선을 넘었다" if d["beats_naive"] else " — 기준선을 넘지 못했다")
         )
     ic = g.get("ic") or {}
@@ -455,7 +461,7 @@ def report(bars_by_ticker=None, cache_path=None, horizon=None, min_samples=MIN_S
     tickers = sorted({s["ticker"] for day in by_date.values() for s in day})
     if bars_by_ticker is None:
         from . import data_desk
-        bars_by_ticker = data_desk.fetch_bars(tickers, period="3y")
+        bars_by_ticker = data_desk.fetch_bars(tickers, period="5y")   # 백테스트가 채우는 캐시와 같은 길이
 
     rows, rmeta = realize(by_date, bars_by_ticker, horizon=horizon)
     g = grade(rows, min_samples=min_samples)
