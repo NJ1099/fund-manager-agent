@@ -385,7 +385,7 @@ footer p{margin:0 0 6px}
       <div>
         <div class="title">내 종목</div>
         <div class="note" style="margin-top:2px">가진 종목을 넣으면 실제 시세로 비중·손익과 분산 상태를 계산합니다 —
-          목록은 이 브라우저에만 저장되고 서버로 전송되지 않습니다</div>
+          수량·평단은 이 브라우저를 벗어나지 않고, 시세 조회에 종목 코드만 전송됩니다</div>
       </div>
       <div class="hold-actions" id="holdActions"></div>
     </div>
@@ -436,8 +436,10 @@ footer p{margin:0 0 6px}
       <h3>내 데이터는 어디에 있나</h3>
       <div class="callout info">
         넣은 종목은 <b>지금 쓰는 브라우저에만</b> 저장됩니다(localStorage).
-        서버로 전송되지 않고, 다른 사람에게 보이지 않으며, 다른 기기·다른 브라우저에도
-        넘어가지 않습니다. 폰에서 보려면 폰에서 따로 넣어야 합니다.<br>
+        다른 사람에게 보이지 않으며, 다른 기기·다른 브라우저에도 넘어가지 않습니다.
+        폰에서 보려면 폰에서 따로 넣어야 합니다.<br>
+        <b>수량과 평균단가는 어떤 요청에도 실리지 않습니다.</b> 다만 시세를 받아오려면
+        <b>종목 코드는 서버로 전송됩니다</b>(검색어도 마찬가지입니다).<br>
         시크릿 창을 쓰거나 브라우저 데이터를 지우면 목록도 함께 사라집니다.
       </div>
 
@@ -986,10 +988,11 @@ const RemoteStore={
     const qty=Number(body.quantity);
     if(!(qty>0)) throw new Error('수량은 0보다 커야 합니다');
 
-    if(body.mode==='lot'&&idx>=0&&items[idx].avg_cost!=null&&body.avg_cost!=null){
+    if(body.mode==='lot'&&idx>=0){
       // 추가매수: 수량은 더하고 평단은 가중평균 (holdings.py::add_lot 과 같은 규칙)
-      const old=items[idx], total=old.quantity+qty;
-      old.avg_cost=(old.avg_cost*old.quantity+Number(body.avg_cost)*qty)/total;
+      if(body.avg_cost==null) throw new Error('추가매수에는 매수단가가 필요합니다');
+      const old=items[idx], total=old.quantity+qty, cost=Number(body.avg_cost);
+      old.avg_cost=old.avg_cost==null?cost:(old.avg_cost*old.quantity+cost*qty)/total;
       old.quantity=total;
     }else{
       const row={ticker:tk, name:body.name||null, quantity:qty,
@@ -1016,8 +1019,13 @@ const RemoteStore={
     const fxSyms=currencies.map(c=>`${c}${BASE_CCY}=X`);
     const symbols=[...new Set(items.map(h=>h.ticker).concat(fxSyms))];
 
-    const m=await api('/api/market?history=1&range=1y&symbols='+
-      encodeURIComponent(symbols.join(',')));
+    // 중계 함수는 한 번에 40개까지만 받는다 (api/market.js MAX_SYMBOLS)
+    const m={prices:{},history:{}};
+    for(let i=0;i<symbols.length;i+=40){
+      const part=await api('/api/market?history=1&range=1y&symbols='+
+        encodeURIComponent(symbols.slice(i,i+40).join(',')));
+      Object.assign(m.prices,part.prices); Object.assign(m.history,part.history);
+    }
     const fx={[BASE_CCY]:1};
     currencies.forEach(c=>{ const v=m.prices[`${c}${BASE_CCY}=X`]; if(v) fx[c]=v; });
 
@@ -1108,20 +1116,20 @@ function analyzeClient(items,market,fx){
   }
 
   // --- 상관 · 변동성 ---
-  const rets={}; let windowDays=0;
-  Object.keys(hist).forEach(tk=>{
-    if(!weights[tk]) return;
-    const r=toReturns(hist[tk].closes||[]);
-    if(r.length>=30){ rets[tk]=r; windowDays=Math.max(windowDays,r.length); }
-  });
-  const cols=Object.keys(rets);
+  // 모든 종목에 있는 날짜만 쓴다 (holdings_analysis.py 의 dropna). 휴장일이 달라
+  // 배열 위치로 맞추면 서로 다른 날의 수익률이 짝지어진다.
+  const cols=Object.keys(hist).filter(tk=>weights[tk]&&(hist[tk].closes||[]).length>30);
+  const byDate=cols.map(tk=>new Map(hist[tk].dates.map((d,i)=>[d,hist[tk].closes[i]])));
+  const dates=cols.length?[...byDate[0].keys()].filter(d=>byDate.every(m=>m.has(d))):[];
+  const rets={};
+  cols.forEach((tk,i)=>{ rets[tk]=toReturns(dates.map(d=>byDate[i].get(d))); });
+  const n=Math.max(dates.length-1,0);
 
   let correlation=null;
   if(cols.length>=2){
     const pairs=[];
     for(let i=0;i<cols.length;i++) for(let j=i+1;j<cols.length;j++){
-      const n=Math.min(rets[cols[i]].length,rets[cols[j]].length);
-      const c=pearson(rets[cols[i]].slice(-n),rets[cols[j]].slice(-n));
+      const c=pearson(rets[cols[i]],rets[cols[j]]);
       if(c!=null) pairs.push({a:cols[i],b:cols[j],corr:+c.toFixed(3)});
     }
     if(pairs.length){
@@ -1130,17 +1138,16 @@ function analyzeClient(items,market,fx){
       const flags=[];
       if(avg>=0.70) flags.push(`평균 상관 ${avg.toFixed(2)} — 종목 수만큼 분산되지 않습니다`);
       correlation={n_pairs:pairs.length, avg_correlation:+avg.toFixed(3),
-        highest:pairs.slice(0,3), lowest:pairs.slice(-3), window_days:windowDays, flags};
+        highest:pairs.slice(0,3), lowest:pairs.slice(-3), window_days:n, flags};
     }
   }
 
   let volatility=null;
   if(cols.length>=1){
-    const n=Math.min(...cols.map(t=>rets[t].length));
     const wsum=cols.reduce((a,t)=>a+weights[t],0);
     if(n>=30&&wsum>0){
       const w=cols.map(t=>weights[t]/wsum);
-      const series=cols.map(t=>rets[t].slice(-n));
+      const series=cols.map(t=>rets[t]);
       // 공분산 행렬 (연율화) → w'Σw
       let varSum=0;
       for(let i=0;i<cols.length;i++) for(let j=0;j<cols.length;j++){
@@ -1476,7 +1483,7 @@ function renderHoldings(){
   if(a.notes&&a.notes.length){
     html+='<div class="hnotes">'+a.notes.map(n=>`<div class="hnote">${esc(n)}</div>`).join('')+'</div>';
     if(a.disclaimer) html+=`<div class="note" style="margin-top:10px">${esc(a.disclaimer)}</div>`;
-    if(a.as_of) html+=`<div class="note">분석 시각 ${a.as_of.replace('T',' ').slice(0,16)}</div>`;
+    if(a.as_of) html+=`<div class="note">분석 시각 ${esc(new Date(a.as_of).toLocaleString('ko-KR',{dateStyle:'short',timeStyle:'short'}))}</div>`;
   }else{
     html+='<div class="note" style="margin-top:10px">'+
       (MODE==='remote'

@@ -21,7 +21,7 @@ function usablePrice(v) {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
 }
 
-async function chart(symbol, range, interval) {
+export async function chart(symbol, range, interval) {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}` +
     `?range=${range}&interval=${interval}`;
   const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
@@ -38,22 +38,25 @@ async function chart(symbol, range, interval) {
   const raw = (adj && adj.adjclose) || quote.close || [];
   const stamps = result.timestamp || [];
 
+  // 런던은 대개 펜스(GBp)로 온다. 파운드로 맞추지 않으면 평가액이 100배가 된다.
+  const unit = ['GBp', 'GBX'].includes(meta.currency) ? 100 : 1;
+
   const closes = [];
   const dates = [];
   for (let i = 0; i < raw.length; i++) {
     const v = raw[i];
     if (v === null || v === undefined || Number.isNaN(v)) continue;
-    closes.push(v);
-    dates.push(new Date(stamps[i] * 1000).toISOString().slice(0, 10));
+    closes.push(v / unit);
+    dates.push(new Date((stamps[i] + (meta.gmtoffset || 0)) * 1000).toISOString().slice(0, 10));
   }
   if (!closes.length) throw new Error('가격 없음');
 
-  const price = usablePrice(meta.regularMarketPrice) || usablePrice(closes[closes.length - 1]);
+  const price = usablePrice(meta.regularMarketPrice / unit) || usablePrice(closes[closes.length - 1]);
   if (price == null) throw new Error('가격 없음');
 
   return {
     price,
-    currency: (meta.currency || '').toUpperCase() || null,
+    currency: unit === 100 ? 'GBP' : (meta.currency || '').toUpperCase() || null,
     name: meta.shortName || meta.longName || null,
     closes,
     dates,
@@ -78,7 +81,7 @@ export default async function handler(req, res) {
   const currencies = {};
   const names = {};
   const history = {};
-  const missing = rejected.slice();
+  const missing = rejected.concat(raw.slice(MAX_SYMBOLS));   // 잘린 것도 말한다
 
   const settled = await Promise.allSettled(
     symbols.map((s) => chart(s, wantHistory ? range : '5d', '1d')));
@@ -99,8 +102,9 @@ export default async function handler(req, res) {
   if (wantHistory) payload.history = history;
 
   // 시세는 짧게, 과거 데이터는 조금 길게 캐시한다 (같은 화면을 새로고침해도 재호출이 적게)
-  res.setHeader('Cache-Control', wantHistory
-    ? 's-maxage=1800, stale-while-revalidate=3600'
-    : 's-maxage=60, stale-while-revalidate=300');
+  // 못 받은 종목이 있으면 오래 붙잡지 않는다 — 잠깐의 429 가 30분 동안 '시세 없음'이 된다
+  res.setHeader('Cache-Control', missing.length ? 's-maxage=30'
+    : wantHistory ? 's-maxage=1800, stale-while-revalidate=3600'
+      : 's-maxage=60, stale-while-revalidate=300');
   res.status(200).json(payload);
 }

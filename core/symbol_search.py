@@ -27,6 +27,7 @@
 장부·시세·Kronos 가 전부 yfinance 심볼을 쓰므로, 네이버 결과도 `005930.KS` 형태로
 바꿔서 돌려준다. 변환하지 않으면 검색으로 넣은 종목의 시세가 영영 안 잡힌다.
 """
+import functools
 import json
 import logging
 import re
@@ -207,9 +208,26 @@ def resolve_korean(code):
                 break
     except Exception as e:                      # 네트워크 실패 시 기본값으로 둔다
         log.warning("%s 시장 구분 조회 실패(.KS 로 가정): %s", code, e)
+        return symbol                           # 추정값은 캐시하지 않는다
 
     _KR_CACHE[code] = symbol
     return symbol
+
+
+@functools.lru_cache(maxsize=None)
+def is_pence(ticker):
+    """시세가 파운드가 아니라 펜스(GBp)로 오는 런던 종목인가.
+
+    런던에도 달러·파운드 표시 종목이 있어 접미사만으로는 모른다. 확인하지 못하면
+    예외를 던진다 — 추측하면 평가액이 100배 틀린다.
+    """
+    if not ticker.upper().endswith(".L"):
+        return False
+    import yfinance as yf
+    currency = yf.Ticker(ticker).fast_info["currency"]
+    if not currency:
+        raise RuntimeError(f"{ticker} 의 통화를 확인하지 못했습니다")
+    return currency in ("GBp", "GBX")
 
 
 def quote(tickers):
@@ -242,9 +260,11 @@ def quote(tickers):
             col = data["Close"] if single else data["Close"][tk]
             series = col.dropna()
             if len(series):
-                out[tk] = float(series.iloc[-1])
+                out[tk] = float(series.iloc[-1]) / (100 if is_pence(tk) else 1)
         except (KeyError, TypeError):
             continue
+        except Exception as e:                  # 통화 확인 실패 — 시세 없음으로 둔다
+            log.warning("%s 시세 단위 확인 실패: %s", tk, e)
 
     missing = [t for t in tickers if t not in out]
     if missing:

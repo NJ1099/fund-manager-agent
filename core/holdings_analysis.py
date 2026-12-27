@@ -139,10 +139,7 @@ def correlation(bars, tickers, window=None):
     vals, pairs = [], []
     for i, a in enumerate(cols):
         for b in cols[i + 1:]:
-            try:
-                c = float(corr.loc[a, b])
-            except KeyError:
-                continue
+            c = float(corr.loc[a, b])
             if math.isnan(c):
                 continue
             vals.append(c)
@@ -331,7 +328,7 @@ def build_notes(valuation, diag, views, skipped):
 
 
 # ------------------------------------------------------------------ 진입점
-def verdicts_for(book, bars, prices=None, benchmark="SPY"):
+def verdicts_for(book, bars, benchmark="SPY"):
     """보유 종목마다 판정(`core/verdict.py`)을 낸다.
 
     Kronos 견해와 달리 **예측이 아니라 규칙**이다 — 추세·밸류에이션·재무·손절선을
@@ -359,9 +356,12 @@ def verdicts_for(book, bars, prices=None, benchmark="SPY"):
             continue
         try:
             f = fundamentals.fetch_one(tk)
+            cost = h.get("avg_cost")
+            if cost is not None and symbol_search.is_pence(tk):
+                cost *= 100                       # 판정은 봉과 같은 단위(펜스)로 한다
             out.append(verdict.judge(
                 tk, bars[tk], fund=f,
-                holding={"quantity": h.get("quantity"), "avg_cost": h.get("avg_cost")},
+                holding={"quantity": h.get("quantity"), "avg_cost": cost},
                 benchmark_bars=bench, name=h.get("name")))
         except Exception as e:                    # 한 종목 실패가 전체를 죽이지 않게
             log.warning("%s 판정 실패: %s", tk, e)
@@ -405,7 +405,7 @@ def analyze(book, with_views=True, scorer=None, bars=None, with_verdicts=True):
     verdicts, verdict_failed = ([], [])
     if with_verdicts:
         try:
-            verdicts, verdict_failed = verdicts_for(book, bars, prices)
+            verdicts, verdict_failed = verdicts_for(book, bars)
         except Exception as e:
             log.warning("판정 단계 실패: %s", e)
             verdict_failed = [{"ticker": "*", "reason": f"{type(e).__name__}: {e}"}]
